@@ -324,6 +324,7 @@ const (
 	resolveKeepModified conflictResolve = iota
 	resolveMerge
 	resolveEitherSide
+	resolveDelete
 )
 
 // conflictRule is the chosen resolution plus which index stages exist:
@@ -348,6 +349,10 @@ func conflictResolution(repoPath, rel string) (conflictRule, bool) {
 		}
 	}
 	switch {
+	case rule.ours != rule.theirs && derivedRegenerable[rel] && gitIgnoredNoIndex(repoPath, rel):
+		// Keeping the modified side would re-track a file a teammate
+		// untracked; a tracked file ignores .gitignore from then on.
+		rule.resolve = resolveDelete
 	case rule.ours != rule.theirs:
 		rule.resolve = resolveKeepModified
 	case mergeFuncFor(rel) != nil:
@@ -365,6 +370,12 @@ func conflictResolution(repoPath, rel string) (conflictRule, bool) {
 func resolveConflictedFile(repoPath, rel string, rule conflictRule) error {
 	var outcome string
 	switch rule.resolve {
+	case resolveDelete:
+		if out, err := runCmdErr(repoPath, "git", "rm", "-q", "--", rel); err != nil {
+			return fmt.Errorf("removing %s failed: %s", rel, out)
+		}
+		logMsg("git", "pull conflict in %s: deleted (ignored derived file, delete/modify)", rel)
+		return nil
 	case resolveKeepModified:
 		// The driver is not called for delete/modify. Keep the edit: a
 		// deletion loses nothing that the kept file does not still hold.
@@ -395,6 +406,13 @@ func resolveConflictedFile(repoPath, rel string, rule conflictRule) error {
 	}
 	logMsg("git", "pull conflict in %s: %s", rel, outcome)
 	return nil
+}
+
+// gitIgnoredNoIndex reports whether the KB's ignore rules match rel.
+// --no-index because an unmerged path is still in the index.
+func gitIgnoredNoIndex(repoPath, rel string) bool {
+	_, err := runCmdErr(repoPath, "git", "check-ignore", "-q", "--no-index", "--", rel)
+	return err == nil
 }
 
 func firstLine(s string) string {

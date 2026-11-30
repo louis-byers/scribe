@@ -71,6 +71,10 @@ var specialKBFiles = withArticleDirs(map[string]specialFileSpec{
 	// Weekly lint reports, rewritten wholesale on each scan.
 	"wiki/_duplicates.md":         {Class: classDerivedRegenerable},
 	"wiki/_identity-proposals.md": {Class: classDerivedRegenerable},
+	// Per-machine doctor report: either side is fine, every machine
+	// rewrites it daily. Gitignored by the template; covers KBs that
+	// still track it.
+	attentionReportFile: {Class: classDerivedRegenerable},
 
 	"scripts/extraction-ledger.json": {Class: classSemanticMerge, Merge: mergeLedgerContent, AutoStage: true},
 	"scripts/dream-lease.json":       {Class: classSemanticMerge, Merge: mergeLeaseContent},
