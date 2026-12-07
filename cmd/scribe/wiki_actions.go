@@ -248,8 +248,11 @@ type ApplyOptions struct {
 	// invented one.
 	StampDates bool
 	// CarrySections is the pass-2 section-carry mode on overwrite
-	// (carryOnOverwrite): "report" (default when empty), "on" or "off".
-	CarrySections string
+	// (carryOnOverwrite): "report" (default when empty), "on", "always"
+	// or "off". CarryMinShrink is the body-shrink gate "on" applies
+	// (0 = carrySectionMinShrink).
+	CarrySections  string
+	CarryMinShrink float64
 	// ValidFactIDs: the set of fact IDs the facts pass produced for the
 	// source article. Brackets not in this set are stripped. Only
 	// consulted when SanitizeContent is true. nil ⇒ strip ALL [cNN-fM]
@@ -627,11 +630,7 @@ func applyCreateAction(res *ApplyResult, i int, abs string, a WikiAction, opts A
 // page wins as before; rendered lines use LF, so a CRLF page from the
 // model gets LF in its related region. A regenerated page can no longer
 // prune a link by omitting it.
-func carryRelatedOnOverwrite(i int, abs, name, content string) string {
-	existing, err := os.ReadFile(abs)
-	if err != nil {
-		return content
-	}
+func carryRelatedOnOverwrite(who string, existing []byte, content string) string {
 	old, err := parseFrontmatter(existing)
 	if err != nil || old == nil {
 		return content
@@ -711,7 +710,7 @@ func carryRelatedOnOverwrite(i int, abs, name, content string) string {
 	out = append(out, lines[:start]...)
 	out = append(out, rendered...)
 	out = append(out, lines[end:]...)
-	logMsg("envelope", "action[%d] create %s: kept %d related link(s) the overwrite would have dropped", i, name, carried)
+	logMsg("envelope", "%s: kept %d related link(s) the overwrite would have dropped", who, carried)
 	return content[:span.YAMLStart] + strings.Join(out, "\n") + content[span.YAMLEnd:]
 }
 

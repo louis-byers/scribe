@@ -19,6 +19,90 @@ All notable changes to scribe are documented here. Format follows [Keep a Change
   full dream, so the machine that skipped does not pay an LLM pass to
   re-consolidate that dream's churn. Solo KBs are unchanged.
 
+## [0.7.2] — 2026-12-07
+
+`absorb.carry_sections: on` is now safe to turn on: it re-adds the
+sections a re-absorb dropped only when the rewrite threw most of the page
+away.
+
+### Changed
+
+- **`absorb.carry_sections: on` only re-adds sections when a rewrite
+  shrank the page (#160).** A re-absorb rewrite that keeps a page's length
+  and drops a section has usually merged or corrected it; one that throws
+  most of the page away has usually lost it. `on` now carries dropped
+  `##` sections only when the new body is at least
+  `absorb.carry_sections_min_shrink` (default 0.5) shorter than the old
+  one, frontmatter and earlier carries excluded. Sections an earlier
+  overwrite carried stay, whatever the shrink. The old unconditional
+  behaviour is `carry_sections: always`. `report` (still the default)
+  logs the shrink figure beside each "would carry" and says whether `on`
+  would write them, so the gate can be tuned from sync logs.
+
+  On the reference KB, a blind classification of 30 dropped sections
+  found 19 of the 20 above the gate were real losses (1 stale), against
+  1 of the 10 between 30% and 50% shrink (6 already merged, 2 stale,
+  1 unclear).
+
+## [0.7.1] — 2026-12-07
+
+A fix-up release: tools-mode re-absorb now runs the same overwrite guards
+as the JSON path, worktree and submodule KBs behave as git repos,
+`scribe doctor` is back under a second on large KBs, and a failed
+`claude -p` call masks credentials in the output it returns.
+
+### Fixed
+
+- **Re-absorb in tools mode now keeps what the page owned (#159).** Tools
+  mode, the default `absorb.pass2_mode`, has the model write pages
+  itself, so the overwrite guards never ran there. They now run after
+  pass 2, on every page the model rewrote from the source (its `sources:`
+  names the raw article), against its pre-pass content: HEAD, or the
+  uncommitted version an earlier absorb in the same sync left. A change
+  another writer made during the pass, such as `lint --fix` or your own
+  edit, is left alone. On rewritten pages:
+  - kept: related links, title (the new one becomes an alias), and status
+    and other owned fields;
+  - `absorb.carry_sections` acts as it does on the JSON path.
+
+  Re-absorb on either path also keeps `superseded_by` now, in whatever
+  form it was written, so a superseded page keeps its pointer to its
+  successor. Pages pass 2 created are left alone. A KB that is not a git
+  work tree logs that the guards did not run.
+- **A KB checked out as a git worktree or submodule is treated as git
+  (#177).** Its `.git` is a file, not a directory, so scribe used to
+  treat it as a plain folder: it never pulled, never paused during a
+  rebase, never set up the merge driver, and doctor skipped its git rows.
+  A KB on a detached HEAD (a submodule after `git submodule update`)
+  now skips the pull instead of failing it on every sync, and its dream
+  lease stays local instead of failing to push.
+- **`scribe doctor` is fast again on large KBs (#178).** On a 17k-article
+  KB it took 32–51 s; it now takes about 0.7 s.
+  - Most of that time went to the team-mode secrets scan. Each secret rule
+    now lists the literal strings every match must contain, and its regex
+    runs only on lines that contain one. Results are identical, as checked
+    by equivalence tests and a fuzz target.
+  - Files are read once, in parallel, and sections run concurrently while
+    output keeps its usual order. qmd calls still run one at a time.
+  - The secrets and conflict-marker rows now say when a file could not be
+    read, and they skip symlinks instead of following them out of the KB.
+
+  The commit gate and stop-word scan share the faster scanner.
+- **`scribe each` passes stdin to the child (#179).** An interactive
+  `scribe each -- sync` ran git in scheduled mode, so credential prompts
+  could not appear. Scheduled runs are unchanged.
+
+### Security
+
+- A failed `claude -p` call (`realRunClaude`, `anthropicProvider.Generate`)
+  now masks credentials in the output it returns next to the error, as it
+  already did in the error itself. Current callers discard that output; this
+  closes the gap before one logs it.
+- Three spots rewritten so SAST scanners have nothing to match:
+  - the adoption query is a constant and passes the session ids as one JSON array (`json_each`), so no SQL is built at runtime;
+  - the uv download URLs are compile-time constants;
+  - the site's demo terminal adds text with `createTextNode`, not `append`.
+
 ## [0.7.0] — 2026-12-04
 
 This release is largely the work of @louis-byers: 12 merged pull

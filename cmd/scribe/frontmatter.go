@@ -7,9 +7,13 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"gopkg.in/yaml.v3"
 )
@@ -318,13 +322,18 @@ func extractTitleFast(content []byte) string {
 // readRegularFile is os.ReadFile that refuses symlinks. Use it for any
 // path that content from outside this process can place: raw/ and wiki/
 // in a team KB, and the README/CLAUDE.md of a project being extracted.
+// errNotRegularFile is readRegularFile's refusal: path is a symlink or
+// a special file. Callers that skip such files on purpose test for it
+// with errors.Is so they can tell a refusal from a failed read.
+var errNotRegularFile = errors.New("not a regular file (symlink or special) — refusing to read")
+
 func readRegularFile(path string) ([]byte, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file (symlink or special) — refusing to read", path)
+		return nil, fmt.Errorf("%s: %w", path, errNotRegularFile)
 	}
 	return os.ReadFile(path)
 }
@@ -364,48 +373,105 @@ func walkMarkdown(root string, skipUnderscored bool, fn func(path string, conten
 // silently under-counting.
 func walkMarkdownCounting(root string, skipUnderscored bool, fn func(path string, content []byte) error) (int, error) {
 	skipped := 0
+	walkSkipped, err := walkMarkdownPaths(root, skipUnderscored, func(path string) error {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			skipped++
+			return nil //nolint:nilerr // count unreadable, continue walk
+		}
+		return fn(path, content)
+	})
+	return skipped + walkSkipped, err
+}
+
+// walkMarkdownPaths is the walk behind walkMarkdown without the read:
+// it hands fn each markdown path walkMarkdown would read, in the same
+// order, and counts the directories it could not list. Callers that
+// read in bulk (findSecretsInKB) use it to dedupe paths before paying
+// for the read.
+func walkMarkdownPaths(root string, skipUnderscored bool, fn func(path string) error) (int, error) {
+	skipped := 0
 	for _, dir := range wikiDirs {
 		dirPath := filepath.Join(root, dir)
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
 			continue
 		}
-		err := filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
+		// WalkDir, not Walk: it takes file types from the directory
+		// listing instead of an lstat per file, which on a 17k-article
+		// KB is most of the walk's cost (#178). Like Walk it does not
+		// follow symlinks, including a symlinked dirPath itself.
+		err := filepath.WalkDir(dirPath, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				skipped++
 				return nil //nolint:nilerr // count unreadable, continue walk
 			}
-			if info.IsDir() {
+			if d.IsDir() {
 				return nil
 			}
-			// Walk uses Lstat, so a symlinked file shows up here with its
-			// link mode; ReadFile would follow it out of the KB.
-			if info.Mode()&os.ModeSymlink != 0 {
+			// A symlinked file shows up here with its link type;
+			// ReadFile would follow it out of the KB.
+			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
 			}
 			if !strings.HasSuffix(path, ".md") {
 				return nil
 			}
-			if skipFiles[info.Name()] {
+			if skipFiles[d.Name()] {
 				return nil
 			}
-			if strings.HasPrefix(info.Name(), ".") {
+			if strings.HasPrefix(d.Name(), ".") {
 				return nil
 			}
-			if skipUnderscored && strings.HasPrefix(info.Name(), "_") {
+			if skipUnderscored && strings.HasPrefix(d.Name(), "_") {
 				return nil
 			}
-			content, err := os.ReadFile(path)
-			if err != nil {
-				skipped++
-				return nil //nolint:nilerr // count unreadable, continue walk
-			}
-			return fn(path, content)
+			return fn(path)
 		})
 		if err != nil {
 			return skipped, err
 		}
 	}
 	return skipped, nil
+}
+
+// readFilesParallel reads paths on GOMAXPROCS workers and calls fn with
+// each file's index and content. Reads go through readRegularFile, so a
+// symlink (which could point out of the KB) or a special file such as a
+// FIFO (which would block the read) is skipped on purpose rather than
+// followed. fn runs concurrently, so it must only write to state owned
+// by index i. doctor's whole-KB scans (secrets, conflict markers) read
+// ~18k files on a large KB, and one after another that read alone ate
+// the sub-second budget (#178).
+//
+// unreadable[i] is true when paths[i] should have been read but could
+// not be (permissions, EMFILE), so a caller can say its scan was
+// incomplete instead of reporting clean. A file skipped on purpose is
+// not unreadable, and neither is a missing one: git ls-files --cached
+// still lists a tracked file deleted in the working tree until the
+// deletion is committed, and a missing file has no content to scan.
+func readFilesParallel(paths []string, fn func(i int, content []byte)) (unreadable []bool) {
+	unreadable = make([]bool, len(paths))
+	workers := min(runtime.GOMAXPROCS(0), len(paths))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(paths) {
+					return
+				}
+				content, err := readRegularFile(paths[i])
+				if err != nil {
+					unreadable[i] = !errors.Is(err, errNotRegularFile) && !errors.Is(err, fs.ErrNotExist)
+					continue
+				}
+				fn(i, content)
+			}
+		})
+	}
+	wg.Wait()
+	return unreadable
 }
 
 // countLines counts lines in a byte slice.
